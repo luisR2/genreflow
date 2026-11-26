@@ -1,7 +1,7 @@
 
 # Common Poetry targets
 # Phony targets
-.PHONY: install install-hooks list check update run dev frontend shell test lint format typecheck venv help docker-build-backend docker-build-frontend docker-build-all docker-run-backend docker-stop docker-login docker-push-backend docker-push-frontend docker-push-all argocd-apply kubectl-status compose-up compose-down docker-run-frontend predict-file predict-files-bulk shutdown-pis bench
+.PHONY: install install-hooks list check update run dev frontend shell test lint format typecheck venv help docker-build-backend docker-build-frontend docker-build-all docker-run-backend docker-stop docker-login docker-push-backend docker-push-frontend docker-push-all argocd-apply kubectl-status compose-up compose-down docker-run-frontend predict-file predict-files-bulk shutdown-pis bench k3d-up k3d-build k3d-deploy k3d-status k3d-down
 
 POETRY ?= poetry
 POETRY_CMD := cd backend && $(POETRY)
@@ -140,6 +140,10 @@ help:
 	@echo "  make argocd-apply -> apply the ArgoCD Application manifests"
 	@echo "  make kubectl-status -> show pods/deployments/services in both namespaces"
 	@echo "  make shutdown-pis -> gracefully shut down all Raspberry Pi cluster nodes"
+	@echo "  make k3d-up       -> create the local k3d stand-in cluster (UI at $(K3D_URL))"
+	@echo "  make k3d-deploy   -> build images, sideload them into k3d, apply k8s/overlays/k3d"
+	@echo "  make k3d-status   -> show pods/services/ingress in the k3d cluster"
+	@echo "  make k3d-down     -> delete the k3d cluster"
 	@echo "  make help         -> show this help message"
 
 docker-login:
@@ -207,3 +211,43 @@ kubectl-status:
 
 shutdown-pis:
 	./scripts/shutdown_pis.sh 2>&1
+
+
+# --- k3d: local stand-in for the Pi cluster ----------------------------------
+# Validates manifests, not timings (an M-series core is ~19x a Pi 4 here).
+# Images are built locally and sideloaded, so no registry or pull secret is
+# involved. Every kubectl call pins K3D_CONTEXT so these targets can never
+# touch the home cluster, whatever the current kubeconfig context is.
+K3D_CLUSTER ?= genreflow
+K3D_CONTEXT := k3d-$(K3D_CLUSTER)
+# 8081, not 8080: `make dev` already uses 8080.
+K3D_PORT ?= 8081
+K3D_URL := http://genreflow.localhost:$(K3D_PORT)
+K3D_TAG := k3d
+K3D_KUBECTL := kubectl --context $(K3D_CONTEXT)
+
+k3d-up:
+	@k3d cluster get $(K3D_CLUSTER) >/dev/null 2>&1 \
+		|| k3d cluster create $(K3D_CLUSTER) -p "$(K3D_PORT):80@loadbalancer" --wait
+
+k3d-build:
+	docker buildx build --load -t $(BACKEND_IMAGE):$(K3D_TAG) -f backend/Dockerfile .
+	docker buildx build --load -t $(FRONTEND_IMAGE):$(K3D_TAG) -f frontend/Dockerfile .
+	k3d image import -c $(K3D_CLUSTER) $(BACKEND_IMAGE):$(K3D_TAG) $(FRONTEND_IMAGE):$(K3D_TAG)
+
+# The tag is fixed, so a re-import does not change the pod spec; restart the
+# deployments so they pick up the freshly imported images.
+k3d-deploy: k3d-up k3d-build
+	$(K3D_KUBECTL) apply -k k8s/overlays/k3d
+	$(K3D_KUBECTL) -n genreflow-backend rollout restart deployment/genreflow
+	$(K3D_KUBECTL) -n genreflow-frontend rollout restart deployment/genreflow-frontend
+	$(K3D_KUBECTL) -n genreflow-backend rollout status deployment/genreflow --timeout=180s
+	$(K3D_KUBECTL) -n genreflow-frontend rollout status deployment/genreflow-frontend --timeout=120s
+	@echo "UI: $(K3D_URL)"
+
+k3d-status:
+	$(K3D_KUBECTL) get pods,svc -n genreflow-backend
+	$(K3D_KUBECTL) get pods,svc,ingress -n genreflow-frontend
+
+k3d-down:
+	k3d cluster delete $(K3D_CLUSTER)

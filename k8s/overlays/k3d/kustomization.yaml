@@ -1,0 +1,53 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Local stand-in for the home cluster while the Pis are powered off.
+# Applied with `make k3d-deploy`, not ArgoCD: ArgoCD would sync from GitHub,
+# and the point here is to run what is in the working tree.
+#
+# What this validates: the base manifests -- pod hardening, read-only root
+# filesystem + tmpfs, probes, the frontend -> backend proxy over cluster DNS,
+# and Traefik ingress (k3d runs k3s, so it is the same Traefik as at home).
+#
+# What it does NOT validate: timings. An M-series core is ~19x a Pi 4 on this
+# workload, so never measure the 10s budget here.
+#
+# Both bases go in one overlay; every resource already names its namespace.
+resources:
+  - ../../base/backend
+  - ../../base/frontend
+
+# Images are built locally and sideloaded with `k3d image import` (see the
+# Makefile), so there is no registry and no pull secret. The home overlay's
+# sealed secret is deliberately absent: it is sealed against the home
+# cluster's key and would never decrypt here.
+images:
+  - name: luisrr/genreflow-backend
+    newTag: k3d
+  - name: luisrr/genreflow-frontend
+    newTag: k3d
+
+patches:
+  # Never pull: if an image was not imported, fail with ErrImageNeverPull
+  # instead of trying Docker Hub, where these images are private.
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  # The ServiceAccounts reference `dockerhub-secret`, which does not exist here.
+  - target:
+      kind: ServiceAccount
+    patch: |-
+      - op: remove
+        path: /imagePullSecrets
+  # *.localhost resolves to loopback in browsers and curl without touching
+  # /etc/hosts; the home overlay keeps ui.genreflow.local.
+  - target:
+      kind: Ingress
+      name: genreflow-frontend
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: genreflow.localhost

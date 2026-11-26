@@ -31,7 +31,16 @@ make typecheck            # Run mypy over backend/app and frontend, as CI does
 make compose-up           # Start both services locally
 make compose-down         # Stop services
 make docker-build-all     # Build backend and frontend images (arm64)
+
+# Local cluster (k3d stand-in while the Pis are off)
+make k3d-deploy           # Create cluster, build + sideload images, apply k8s/overlays/k3d
+make k3d-status           # Pods/services/ingress; UI at http://genreflow.localhost:8081
+make k3d-down             # Delete the cluster
 ```
+
+The k3d overlay validates manifests, not timings: never measure the 10s budget
+there. It uses no registry or pull secret, and its kubectl calls are pinned to
+the `k3d-genreflow` context.
 
 ## Architecture
 
