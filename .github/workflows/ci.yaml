@@ -22,11 +22,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # CI used to hard-code 3.13 while both images ship 3.11, so the tests
+      # proved nothing about the interpreter that actually runs in the cluster.
+      # The version is now read from the Dockerfiles, so it cannot drift: bump
+      # the base image and CI follows. If the two images ever disagree, fail --
+      # there is no single version to test against.
+      - name: Read Python version from the Dockerfiles
+        id: python-version
+        working-directory: .
+        run: |
+          set -euo pipefail
+          versions=$(grep -hoE '^FROM python:[0-9]+\.[0-9]+' backend/Dockerfile frontend/Dockerfile \
+            | cut -d: -f2 | sort -u)
+          if [ "$(printf '%s\n' "$versions" | wc -l)" -ne 1 ] || [ -z "$versions" ]; then
+            echo "::error::Dockerfiles must use one python:X.Y base image; found: ${versions:-none}"
+            exit 1
+          fi
+          echo "Testing on Python $versions, as shipped in the images"
+          echo "version=$versions" >> "$GITHUB_OUTPUT"
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      
+          python-version: ${{ steps.python-version.outputs.version }}
+
+
       - name: Install poetry
         uses: abatilo/actions-poetry@v3
         with:
