@@ -11,4 +11,4 @@ resources:
 # revert the tag, let ArgoCD apply it.
 images:
   - name: luisrr/genreflow-backend
-    newTag: 5e8f001
+    newTag: 028c947
